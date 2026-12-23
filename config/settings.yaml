@@ -1,0 +1,31 @@
+channel:
+  name: "Rebirth of Nalanda"
+  language: "hi"
+  format: "shorts"
+  aspect_ratio: "9:16"
+  width: 1080
+  height: 1920
+  fps: 30
+  target_duration_seconds:
+    min: 40
+    max: 58
+  youtube_max_seconds: 180
+  category_id: "27" # Education
+
+schedule:
+  timezone: "Asia/Kolkata"
+  daily_publish_time_ist: "09:00"
+  github_cron_utc: "30 3 * * *"
+
+niche_pillars:
+  - "Ancient Nalanda University & Mahavihara architecture"
+  - "Lost knowledge, libraries (Dharmaganja) & manuscripts"
+  - "Ancient Indian scholars, philosophers & teachers"
+  - "Ancient Indian science, mathematics & astronomy"
+  - "Buddhist history, philosophy & global cultural exchange"
+  - "Historical mysteries & archaeological discoveries"
+
+publishing:
+  default_privacy_status: "private"
+  made_for_kids: false
+  contains_synthetic_media: true
