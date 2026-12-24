@@ -21,7 +21,7 @@ from storage.history import PublishLedgerStore, TopicHistoryStore, current_ist_d
 from video.assembler import VideoAssembler
 from video.music import resolve_or_generate_bgm
 from video.subtitles import generate_ass_subtitles
-from video.thumbnail import generate_cover_thumbnail
+from video.thumbnail import generate_cover_thumbnail, validate_thumbnail_image
 from youtube.uploader import YouTubeUploader, YouTubeUploadResult
 
 logger = logging.getLogger(__name__)
@@ -192,11 +192,46 @@ class PipelineRunner:
             metadata.model_dump_json(indent=2), encoding="utf-8"
         )
 
-        thumb_path = generate_cover_thumbnail(
-            base_image_path=Path(images[0].file_path),
-            headline_hindi=metadata.thumbnail_headline_hindi,
-            output_jpg_path=run_dir / "thumbnail.jpg",
-        )
+        thumb_raw_path = run_dir / "thumbnail_raw.png"
+        thumb_path = run_dir / "thumbnail.jpg"
+        thumb_provider = "unknown"
+        skip_thumb_providers: set[str] = set()
+
+        for thumb_attempt in range(1, 3):
+            raw_thumb = self.image_router.generate_single_image(
+                prompt=metadata.thumbnail_prompt_en,
+                negative_prompt=(
+                    "modern objects, modern clothes, text, letters, watermark, signature, blurry, cartoon"
+                ),
+                output_path=thumb_raw_path,
+                width=ch.width,
+                height=ch.height,
+                force_refresh=(thumb_attempt > 1),
+                skip_providers=skip_thumb_providers if thumb_attempt > 1 else None,
+            )
+            thumb_provider = raw_thumb.provider
+            generate_cover_thumbnail(
+                base_image_path=Path(raw_thumb.file_path),
+                headline_hindi=metadata.thumbnail_headline_hindi,
+                output_jpg_path=thumb_path,
+            )
+            tval = validate_thumbnail_image(
+                thumbnail_path=thumb_path,
+                headline_hindi=metadata.thumbnail_headline_hindi,
+                topic_title=brief.topic_title,
+                thumbnail_prompt_en=metadata.thumbnail_prompt_en,
+                expected_width=ch.width,
+                expected_height=ch.height,
+            )
+            if tval.valid:
+                break
+            logger.warning(
+                "Thumbnail validation failed (attempt %d/2): %s; regenerating...",
+                thumb_attempt,
+                "; ".join(tval.reasons),
+            )
+            if raw_thumb.provider not in ("cached", "unknown"):
+                skip_thumb_providers.add(raw_thumb.provider)
 
         logger.info("[7/7] Running pre-upload Quality Control Gate...")
         qa_report = self.qa_validator.validate(
@@ -256,10 +291,12 @@ class PipelineRunner:
             "topic_slug": brief.topic_slug,
             "hindi_title": metadata.hindi_title,
             "duration_seconds": qa_report.duration_seconds,
+            "thumbnail_provider": thumb_provider,
             "qa_passed": qa_report.passed,
             "dry_run": dry_run,
             "youtube_video_id": upload_result.video_id if upload_result else None,
             "youtube_privacy": upload_result.privacy_status if upload_result else None,
+            "thumbnail_uploaded": upload_result.thumbnail_uploaded if upload_result else None,
         }
         (run_dir / "run_summary.json").write_text(
             json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"

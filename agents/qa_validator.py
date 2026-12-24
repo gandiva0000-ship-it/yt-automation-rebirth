@@ -9,6 +9,7 @@ from pathlib import Path
 
 from agents.schemas import QACheckItem, QAReport, ResearchBrief, VideoMetadata
 from storage.history import PublishLedgerStore, TopicHistoryStore
+from video.thumbnail import validate_thumbnail_image
 
 
 class QAGateValidator:
@@ -164,13 +165,24 @@ class QAGateValidator:
             )
         )
 
-        # 5. Thumbnail availability
-        thumb_ok = thumbnail_path.exists() and thumbnail_path.stat().st_size > 10_000
+        # 5. Thumbnail availability, 9:16 dimensions, <=50 MiB, Devanagari typography & topic relevance
+        thumb_val = validate_thumbnail_image(
+            thumbnail_path=thumbnail_path,
+            headline_hindi=metadata.thumbnail_headline_hindi,
+            topic_title=brief.topic_title,
+            thumbnail_prompt_en=metadata.thumbnail_prompt_en,
+            expected_width=expected_width,
+            expected_height=expected_height,
+        )
         checks.append(
             QACheckItem(
-                name="thumbnail_available",
-                passed=thumb_ok,
-                detail=f"size={thumbnail_path.stat().st_size if thumbnail_path.exists() else 0}",
+                name="thumbnail_valid",
+                passed=thumb_val.valid,
+                detail=(
+                    f"{thumb_val.width}x{thumb_val.height}, size={thumb_val.file_size_bytes} bytes"
+                    if thumb_val.valid
+                    else "; ".join(thumb_val.reasons)
+                ),
             )
         )
 

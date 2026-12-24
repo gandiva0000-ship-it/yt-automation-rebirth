@@ -53,7 +53,7 @@ class GeminiLLMProvider:
         *,
         primary_model: str = "gemini-3.8-flash",
         fallback_models: tuple[str, ...] = ("gemini-3.5-flash-lite", "gemini-4-hydrogen"),
-        max_retries_per_model: int = 2,
+        max_retries_per_model: int = 1,
         min_request_interval_sec: float = 2.0,
     ) -> None:
         self._api_key = api_key.strip()
@@ -62,6 +62,7 @@ class GeminiLLMProvider:
         self._min_interval = min_request_interval_sec
         self._last_call_ts = 0.0
         self._client: genai.Client | None = None
+        self._unhealthy_models: set[str] = set()
         self.total_input_tokens = 0
         self.total_output_tokens = 0
         self.api_calls = 0
@@ -83,7 +84,13 @@ class GeminiLLMProvider:
                 "GEMINI_API_KEY is missing. Set it in .env or GitHub Secrets to run live LLM stages."
             )
         if self._client is None:
-            self._client = genai.Client(api_key=self._api_key)
+            self._client = genai.Client(
+                api_key=self._api_key,
+                http_options={
+                    "timeout": 45000,
+                    "retry_options": {"attempts": 1},
+                },
+            )
         return self._client
 
     def _throttle(self) -> None:
@@ -141,7 +148,9 @@ class GeminiLLMProvider:
         schema = response_model.model_json_schema()
         last_exc: Exception | None = None
 
-        for model_name in self._models:
+        ordered_models = [m for m in self._models if m not in self._unhealthy_models] or list(self._models)
+
+        for model_name in ordered_models:
             for attempt in range(1, self._max_retries + 1):
                 self._throttle()
                 try:
@@ -158,7 +167,7 @@ class GeminiLLMProvider:
                     if system_instruction:
                         kwargs["system_instruction"] = system_instruction
 
-                    interaction = client.interactions.create(**kwargs)
+                    interaction = client.interactions.create(timeout=45.0, **kwargs)
                     raw_text = (interaction.output_text or "").strip()
                     parsed = response_model.model_validate_json(raw_text)
 
@@ -198,9 +207,11 @@ class GeminiLLMProvider:
                         self._max_retries,
                         type(exc).__name__,
                     )
-                    if is_transient_error(exc) and attempt < self._max_retries:
-                        time.sleep(2.0 * (2**attempt))
-                        continue
+                    if is_transient_error(exc):
+                        if attempt < self._max_retries:
+                            time.sleep(2.0 * (2**attempt))
+                            continue
+                        self._unhealthy_models.add(model_name)
                     break
 
         assert last_exc is not None

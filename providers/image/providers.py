@@ -53,15 +53,23 @@ class CloudflareImageProvider:
             raise RuntimeError("Cloudflare Workers AI credentials are not configured.")
 
         url = f"https://api.cloudflare.com/client/v4/accounts/{self.account_id}/ai/run/{self.model}"
-        # flux-1-schnell supports 512..1024; request vertical 768x1344 or 576x1024 when supported
-        payload: dict[str, object] = {
-            "prompt": f"{prompt}, vertical portrait 9:16 composition, cinematic historical documentary",
-            "num_steps": 4,
-        }
-        if "flux" not in self.model.lower():
-            payload["negative_prompt"] = negative_prompt
-            payload["width"] = 768
-            payload["height"] = 1344
+        if "flux" in self.model.lower():
+            # Cloudflare flux-1-schnell schema strictly allows only `prompt` and `steps` (1..8)
+            payload: dict[str, object] = {
+                "prompt": (
+                    f"{prompt[:1800]}, vertical portrait 9:16 composition, "
+                    "cinematic historical documentary, photorealistic, no text"
+                ),
+                "steps": 4,
+            }
+        else:
+            payload = {
+                "prompt": f"{prompt[:1800]}, vertical portrait 9:16 composition, cinematic historical documentary",
+                "negative_prompt": negative_prompt,
+                "num_steps": 20,
+                "width": 768,
+                "height": 1344,
+            }
 
         with httpx.Client(timeout=90.0) as client:
             resp = client.post(
@@ -301,6 +309,59 @@ class ImageProviderRouter:
     def __init__(self, providers: list[ImageProvider]) -> None:
         self.providers = [p for p in providers if p.is_configured()]
 
+    def generate_single_image(
+        self,
+        *,
+        prompt: str,
+        negative_prompt: str,
+        output_path: Path,
+        width: int = 1080,
+        height: int = 1920,
+        force_refresh: bool = False,
+        skip_providers: set[str] | None = None,
+    ) -> GeneratedImage:
+        """Generate a single 9:16 image via the modular fallback chain with optional cache bypass."""
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        if not force_refresh and output_path.exists() and output_path.stat().st_size > 10_000:
+            with Image.open(output_path) as im:
+                w, h = im.size
+            if (w, h) == (width, height):
+                return GeneratedImage(
+                    scene_number=0,
+                    file_path=str(output_path),
+                    provider="cached",
+                    width=w,
+                    height=h,
+                    license_note="Cached local image",
+                )
+
+        last_err: Exception | None = None
+        skipped = skip_providers or set()
+        candidates = [p for p in self.providers if p.name not in skipped] or self.providers
+
+        for provider in candidates:
+            try:
+                res = provider.generate(
+                    prompt=prompt,
+                    negative_prompt=negative_prompt,
+                    width=width,
+                    height=height,
+                    output_path=output_path,
+                )
+                return GeneratedImage(
+                    scene_number=0,
+                    file_path=str(res.file_path),
+                    provider=res.provider,
+                    width=res.width,
+                    height=res.height,
+                    license_note=res.license_note,
+                )
+            except Exception as exc:
+                last_err = exc
+                logger.warning("Image provider %s failed for %s: %s", provider.name, output_path.name, exc)
+
+        raise RuntimeError(f"All image providers failed for {output_path.name}: {last_err}")
+
     def generate_for_script(
         self,
         script: HindiScript,
@@ -314,55 +375,15 @@ class ImageProviderRouter:
 
         for scene in script.scenes:
             img_path = output_dir / f"scene_{scene.scene_number:02d}.png"
-            if img_path.exists() and img_path.stat().st_size > 10_000:
-                with Image.open(img_path) as im:
-                    w, h = im.size
-                if (w, h) == (width, height):
-                    results.append(
-                        GeneratedImage(
-                            scene_number=scene.scene_number,
-                            file_path=str(img_path),
-                            provider="cached",
-                            width=w,
-                            height=h,
-                            license_note="Cached local scene image",
-                        )
-                    )
-                    continue
-
-            last_err: Exception | None = None
-            for provider in self.providers:
-                try:
-                    res = provider.generate(
-                        prompt=scene.visual_prompt_en,
-                        negative_prompt=scene.negative_prompt_en,
-                        width=width,
-                        height=height,
-                        output_path=img_path,
-                    )
-                    results.append(
-                        GeneratedImage(
-                            scene_number=scene.scene_number,
-                            file_path=str(res.file_path),
-                            provider=res.provider,
-                            width=res.width,
-                            height=res.height,
-                            license_note=res.license_note,
-                        )
-                    )
-                    break
-                except Exception as exc:
-                    last_err = exc
-                    logger.warning(
-                        "Image provider %s failed for scene %d: %s",
-                        provider.name,
-                        scene.scene_number,
-                        exc,
-                    )
-            else:
-                raise RuntimeError(
-                    f"All image providers failed for scene {scene.scene_number}: {last_err}"
-                )
+            img = self.generate_single_image(
+                prompt=scene.visual_prompt_en,
+                negative_prompt=scene.negative_prompt_en,
+                output_path=img_path,
+                width=width,
+                height=height,
+            )
+            img.scene_number = scene.scene_number
+            results.append(img)
 
         return results
 

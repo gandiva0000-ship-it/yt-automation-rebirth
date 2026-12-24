@@ -6,7 +6,7 @@ import shutil
 from io import BytesIO
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from agents.qa_validator import QAGateValidator
 from agents.schemas import (
@@ -23,12 +23,16 @@ from storage.history import PublishLedgerStore, TopicHistoryStore
 from video.assembler import VideoAssembler
 from video.music import resolve_or_generate_bgm
 from video.subtitles import generate_ass_subtitles
-from video.thumbnail import generate_cover_thumbnail
+from video.thumbnail import generate_cover_thumbnail, validate_thumbnail_image
 
 
 def _make_sample_png(path: Path, color: tuple[int, int, int]) -> Path:
+    img = Image.new("RGB", (1080, 1920), color)
+    draw = ImageDraw.Draw(img)
+    # Add geometric historical arch pattern for realistic contrast/stddev
+    draw.rectangle([(180, 350), (900, 1550)], fill=(color[0] // 2, color[1] // 2, color[2] // 2))
     buf = BytesIO()
-    Image.new("RGB", (1080, 1920), color).save(buf, format="PNG")
+    img.save(buf, format="PNG")
     save_vertical_frame(buf.getvalue(), path, width=1080, height=1920)
     return path
 
@@ -161,9 +165,27 @@ def test_full_local_voice_assembly_and_qa(tmp_path: Path):
         hindi_description="नालंदा विश्वविद्यालय का इतिहास।",
         tags=["Nalanda", "History", "Hindi", "Shorts", "AncientIndia"],
         hashtags=["#Shorts", "#Nalanda", "#RebirthOfNalanda"],
-        thumbnail_headline_hindi="नालंदा का रहस्य",
-        thumbnail_prompt_en="Nalanda courtyard",
+        thumbnail_headline_hindi="नालंदा का अनसुना रहस्य",
+        thumbnail_prompt_en="Nalanda mahavihara brick courtyard at sunrise, central composition",
     )
+
+    tval = validate_thumbnail_image(
+        thumbnail_path=thumb_path,
+        headline_hindi=meta.thumbnail_headline_hindi,
+        topic_title=brief.topic_title,
+        thumbnail_prompt_en=meta.thumbnail_prompt_en,
+    )
+    assert tval.valid, f"Thumbnail validation failed: {tval.reasons}"
+
+    bad_flat = tmp_path / "flat.jpg"
+    Image.new("RGB", (1080, 1920), (20, 20, 20)).save(bad_flat, format="JPEG")
+    bad_val = validate_thumbnail_image(
+        thumbnail_path=bad_flat,
+        headline_hindi="English Only",
+        topic_title="Nalanda QA Test",
+        thumbnail_prompt_en="Unrelated futuristic spaceship",
+    )
+    assert not bad_val.valid and len(bad_val.reasons) >= 3
 
     qa = QAGateValidator().validate(
         video_path=final_mp4,

@@ -31,7 +31,7 @@ Follow these steps once to enable automated private test uploads and, after your
 3. Fill in:
    - **App name:** `Rebirth of Nalanda Uploader`
    - **User support email** and **Developer contact email:** your Gmail address.
-4. On **Scopes**, click **Add or Remove Scopes**, select `https://www.googleapis.com/auth/youtube.upload`, and save.
+4. On **Scopes**, click **Add or Remove Scopes**, select both `https://www.googleapis.com/auth/youtube.upload` and `https://www.googleapis.com/auth/youtube.readonly` (used to poll video processing status before setting custom thumbnails), and save.
 5. On **Test users**, click **Add Users** and add the exact Google account that owns your **Rebirth of Nalanda** YouTube channel. Keep Publishing Status as **Testing** while running private test uploads.
 
 ---

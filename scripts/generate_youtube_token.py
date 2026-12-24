@@ -1,13 +1,14 @@
 """Interactive one-time helper to generate a YouTube OAuth 2.0 refresh token locally.
 
 Usage:
-  python scripts/generate_youtube_token.py --client-secrets client_secret.json
+  python scripts/generate_youtube_token.py --save-to-env
 """
 
 from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -15,9 +16,25 @@ from dotenv import load_dotenv
 from google_auth_oauthlib.flow import InstalledAppFlow
 
 ROOT = Path(__file__).resolve().parent.parent
-load_dotenv(ROOT / ".env", override=False)
+ENV_PATH = ROOT / ".env"
+load_dotenv(ENV_PATH, override=False)
 
-SCOPES = ["https://www.googleapis.com/auth/youtube.upload"]
+SCOPES = [
+    "https://www.googleapis.com/auth/youtube.upload",
+    "https://www.googleapis.com/auth/youtube.readonly",
+]
+
+
+def _upsert_env_key(env_path: Path, key: str, value: str) -> None:
+    content = env_path.read_text(encoding="utf-8") if env_path.exists() else ""
+    line = f"{key}={value}"
+    pattern = re.compile(rf"^{re.escape(key)}=.*$", re.MULTILINE)
+    if pattern.search(content):
+        updated = pattern.sub(line, content, count=1)
+    else:
+        sep = "" if (not content or content.endswith("\n")) else "\n"
+        updated = f"{content}{sep}{line}\n"
+    env_path.write_text(updated, encoding="utf-8")
 
 
 def main() -> int:
@@ -27,6 +44,11 @@ def main() -> int:
         type=Path,
         default=None,
         help="Path to downloaded Google Cloud OAuth client_secret_*.json file.",
+    )
+    parser.add_argument(
+        "--save-to-env",
+        action="store_true",
+        help="Write YOUTUBE_REFRESH_TOKEN directly to .env without printing the token.",
     )
     args = parser.parse_args()
 
@@ -62,8 +84,12 @@ def main() -> int:
         )
         return 1
 
-    print("\nOAuth authorization succeeded! Store these securely in .env and GitHub Secrets (NEVER commit):")
-    print("YOUTUBE_REFRESH_TOKEN=<printed below — clear terminal history after copying>")
+    if args.save_to_env:
+        _upsert_env_key(ENV_PATH, "YOUTUBE_REFRESH_TOKEN", creds.refresh_token)
+        print("OAuth authorization succeeded! YOUTUBE_REFRESH_TOKEN saved to .env (redacted).")
+        return 0
+
+    print("\nOAuth authorization succeeded! Store this securely in .env and GitHub Secrets (NEVER commit):")
     print(creds.refresh_token)
     return 0
 

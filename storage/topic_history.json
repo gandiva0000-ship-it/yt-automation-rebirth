@@ -1,5 +1,16 @@
 {
   "schema_version": 1,
-  "last_updated": null,
-  "topics": []
+  "last_updated": "2026-12-24T00:40:56.268840+00:00",
+  "topics": [
+    {
+      "slug": "nalanda-dharmaganja-nine-story-library",
+      "title": "Dharmaganja: The Lost Libraries of Ancient Nalanda",
+      "pillar": "Lost knowledge, libraries (Dharmaganja) & manuscripts",
+      "ist_date": "2026-12-24",
+      "sources": [
+        "https://en.wikipedia.org/wiki/Nalanda_mahavihara"
+      ],
+      "recorded_at_utc": "2026-12-24T00:40:56.268840+00:00"
+    }
+  ]
 }

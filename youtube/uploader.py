@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import mimetypes
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,9 +18,13 @@ from agents.schemas import VideoMetadata
 
 logger = logging.getLogger(__name__)
 
-YOUTUBE_UPLOAD_SCOPE = "https://www.googleapis.com/auth/youtube.upload"
+YOUTUBE_SCOPES = [
+    "https://www.googleapis.com/auth/youtube.upload",
+    "https://www.googleapis.com/auth/youtube.readonly",
+]
 TOKEN_URI = "https://oauth2.googleapis.com/token"
 VALID_PRIVACY = {"private", "unlisted", "public"}
+YOUTUBE_THUMBNAIL_MAX_BYTES = 50 * 1024 * 1024
 
 
 class MissingYouTubeCredentialsError(RuntimeError):
@@ -32,6 +37,7 @@ class YouTubeUploadResult:
     url: str
     privacy_status: str
     thumbnail_uploaded: bool
+    thumbnail_status_detail: str = ""
 
 
 class YouTubeUploader:
@@ -62,10 +68,91 @@ class YouTubeUploader:
             token_uri=TOKEN_URI,
             client_id=self.client_id,
             client_secret=self.client_secret,
-            scopes=[YOUTUBE_UPLOAD_SCOPE],
+            scopes=YOUTUBE_SCOPES,
         )
         creds.refresh(Request())
         return build("youtube", "v3", credentials=creds, cache_discovery=False)
+
+    @staticmethod
+    def _wait_for_processing_succeeded(
+        service,
+        video_id: str,
+        *,
+        max_polls: int = 12,
+        poll_interval_sec: float = 5.0,
+    ) -> tuple[bool, str]:
+        """Poll videos.list(part='processingDetails') until processingStatus == 'succeeded'."""
+        for attempt in range(1, max_polls + 1):
+            try:
+                resp = service.videos().list(part="processingDetails", id=video_id).execute()
+                items = resp.get("items", [])
+                if items:
+                    status = str(
+                        items[0].get("processingDetails", {}).get("processingStatus", "")
+                    ).lower()
+                    if status == "succeeded":
+                        return True, "processingStatus=succeeded"
+                    if status in ("failed", "terminated"):
+                        return False, f"processingStatus={status}"
+                if attempt < max_polls:
+                    time.sleep(poll_interval_sec)
+            except HttpError as exc:
+                status_code = getattr(exc.resp, "status", None)
+                if status_code in (403, 401):
+                    return False, f"processingDetails check forbidden ({status_code}); check youtube.readonly scope"
+                if status_code in (500, 502, 503, 504) and attempt < max_polls:
+                    time.sleep(poll_interval_sec)
+                    continue
+                return False, f"processingDetails HttpError ({status_code})"
+            except Exception as exc:
+                return False, f"processingDetails error: {type(exc).__name__}"
+        return False, "processingStatus timed out before succeeded"
+
+    @staticmethod
+    def _set_thumbnail_with_retry(
+        service,
+        *,
+        video_id: str,
+        thumbnail_path: Path,
+        max_retries: int = 3,
+    ) -> tuple[bool, str]:
+        if not thumbnail_path.exists():
+            return False, "thumbnail file missing"
+        size_bytes = thumbnail_path.stat().st_size
+        if size_bytes < 4 or size_bytes > YOUTUBE_THUMBNAIL_MAX_BYTES:
+            return False, f"thumbnail size {size_bytes} outside YouTube 4B..50MiB limit"
+
+        mime, _ = mimetypes.guess_type(str(thumbnail_path))
+        if mime not in ("image/jpeg", "image/png"):
+            mime = "image/jpeg"
+
+        for attempt in range(1, max_retries + 1):
+            try:
+                service.thumbnails().set(
+                    videoId=video_id,
+                    media_body=MediaFileUpload(str(thumbnail_path), mimetype=mime),
+                ).execute()
+                return True, "thumbnails.set succeeded"
+            except HttpError as exc:
+                status_code = getattr(exc.resp, "status", None)
+                err_text = str(exc).lower()
+                if status_code == 403 and "quota" in err_text:
+                    return False, "thumbnails.set skipped: YouTube API quotaExceeded"
+                if status_code == 403:
+                    return False, "thumbnails.set forbidden (403): verify YouTube channel Intermediate Features (phone verification)"
+                if status_code == 429:
+                    return False, "thumbnails.set rate limited (429)"
+                if status_code in (500, 502, 503, 504) and attempt < max_retries:
+                    time.sleep(2.0 * (2**attempt))
+                    continue
+                return False, f"thumbnails.set HttpError ({status_code})"
+            except Exception as exc:
+                if attempt < max_retries:
+                    time.sleep(2.0)
+                    continue
+                return False, f"thumbnails.set error: {type(exc).__name__}"
+
+        return False, "thumbnails.set exhausted retries"
 
     def upload_short(
         self,
@@ -76,6 +163,7 @@ class YouTubeUploader:
         privacy_status: str = "private",
         contains_synthetic_media: bool = True,
         youtube_service=None,
+        poll_interval_sec: float = 5.0,
     ) -> YouTubeUploadResult:
         privacy = privacy_status.strip().lower()
         if privacy not in VALID_PRIVACY:
@@ -121,22 +209,30 @@ class YouTubeUploader:
         response = self._execute_resumable_upload(request)
         video_id = str(response["id"])
         thumb_ok = False
+        thumb_detail = "no thumbnail provided"
 
         if thumbnail_path and thumbnail_path.exists():
-            try:
-                service.thumbnails().set(
-                    videoId=video_id,
-                    media_body=MediaFileUpload(str(thumbnail_path), mimetype="image/jpeg"),
-                ).execute()
-                thumb_ok = True
-            except Exception as exc:
-                logger.warning("Thumbnail upload skipped/failed for video %s: %s", video_id, exc)
+            processed_ok, proc_detail = self._wait_for_processing_succeeded(
+                service,
+                video_id,
+                poll_interval_sec=poll_interval_sec,
+            )
+            if processed_ok:
+                thumb_ok, thumb_detail = self._set_thumbnail_with_retry(
+                    service,
+                    video_id=video_id,
+                    thumbnail_path=thumbnail_path,
+                )
+            else:
+                thumb_detail = f"thumbnail skipped ({proc_detail})"
+                logger.warning("Thumbnail skipped for video %s: %s", video_id, thumb_detail)
 
         return YouTubeUploadResult(
             video_id=video_id,
             url=f"https://www.youtube.com/shorts/{video_id}",
             privacy_status=privacy,
             thumbnail_uploaded=thumb_ok,
+            thumbnail_status_detail=thumb_detail,
         )
 
     @staticmethod

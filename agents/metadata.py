@@ -26,6 +26,7 @@ class MetadataAgent:
         prompt = (
             f"Topic Title: {brief.topic_title}\n"
             f"Pillar: {brief.pillar}\n"
+            f"Summary: {brief.summary_en}\n"
             f"Opening Hook (Hindi): {script.hook_hindi}\n"
             f"Narration Summary (Hindi):\n{script.full_narration_hindi}\n\n"
             f"Historical Sources:\n{sources_list}\n\n"
@@ -34,7 +35,8 @@ class MetadataAgent:
             "2. `hindi_description`: Engaging 2-3 sentence Hindi summary, source URLs listed clearly, and a brief note disclosing AI-assisted historical visuals.\n"
             "3. `tags`: 8 to 14 relevant Hindi & English tags (Nalanda, Ancient India, Indian History, etc.).\n"
             "4. `hashtags`: 3 to 5 hashtags including `#Shorts` and `#RebirthOfNalanda`.\n"
-            "5. `thumbnail_headline_hindi`: Very short 3-5 word bold Hindi hook for the cover frame."
+            "5. `thumbnail_headline_hindi`: Bold, readable Devanagari Hindi hook strictly 3 to 6 words directly tied to the central historical subject.\n"
+            "6. `thumbnail_prompt_en`: Detailed vertical 9:16 cinematic historical documentary cover illustration prompt in English depicting the central historical subject of this exact topic, centered focal subject in the middle safe area, dramatic chiaroscuro lighting, rich contrast, photorealistic, NO text, NO letters, NO watermarks."
         )
         res = self.llm.generate_structured(
             prompt=prompt,
